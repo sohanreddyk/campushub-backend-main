@@ -15,6 +15,7 @@ import type {
   Reservation,
   Resource,
 } from "../shared/api.js";
+import { bearerHeader } from "./support/auth.ts";
 
 const API_PATH = "/api/v1";
 /** Test-only endpoint from e2e/support/start-backend.ts. */
@@ -89,6 +90,7 @@ async function reserveViaApi(
   };
   const response = await request.post(`${API_PATH}/reservations`, {
     data: payload,
+    headers: { Authorization: bearerHeader(userId) },
   });
   expect(response.ok()).toBeTruthy();
 }
@@ -97,7 +99,9 @@ async function reservationsFor(
   request: APIRequestContext,
   userId: string,
 ): Promise<Reservation[]> {
-  const response = await request.get(`${API_PATH}/reservations/user/${userId}`);
+  const response = await request.get(`${API_PATH}/reservations/user/${userId}`, {
+    headers: { Authorization: bearerHeader(userId) },
+  });
   expect(response.ok()).toBeTruthy();
   return (await response.json()) as Reservation[];
 }

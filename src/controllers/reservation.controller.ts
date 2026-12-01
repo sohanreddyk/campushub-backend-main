@@ -6,9 +6,14 @@
  * logic here. Malformed requests throw a ValidationError; those and the
  * service's domain errors propagate (Express 5 forwards rejected handlers)
  * to the centralized error middleware, which formats every error response.
+ *
+ * Every handler runs behind `requireAuth`. The caller's identity comes from
+ * the verified token (`getAuthenticatedUserId`), is passed to the service,
+ * and is never taken from the body or URL.
  */
 import type { Request, Response } from "express";
 
+import { getAuthenticatedUserId } from "../middleware/auth.js";
 import { ValidationError } from "../services/errors.js";
 import {
   cancelReservation as cancelReservationService,
@@ -45,17 +50,20 @@ export async function createReservation(
   }
 
   const status = coerceStatus(record["status"]);
-  const created = await createReservationService({
-    resourceId,
-    userId,
-    startTime,
-    endTime,
-    ...(status !== undefined ? { status } : {}),
-  });
+  const created = await createReservationService(
+    {
+      resourceId,
+      userId,
+      startTime,
+      endTime,
+      ...(status !== undefined ? { status } : {}),
+    },
+    getAuthenticatedUserId(res),
+  );
   res.status(201).json(created);
 }
 
-/** PATCH /reservations/:id/cancel — cancel a reservation (idempotent). */
+/** PATCH /reservations/:id/cancel — cancel the caller's reservation (idempotent). */
 export async function cancelReservation(
   req: Request,
   res: Response,
@@ -64,10 +72,12 @@ export async function cancelReservation(
   if (typeof id !== "string" || id.trim() === "") {
     throw new ValidationError("INVALID_RESERVATION_ID", "id is required");
   }
-  res.status(200).json(await cancelReservationService(id));
+  res
+    .status(200)
+    .json(await cancelReservationService(id, getAuthenticatedUserId(res)));
 }
 
-/** GET /reservations/user/:userId — active reservations for a user. */
+/** GET /reservations/user/:userId — the caller's active reservations. */
 export async function getUserReservations(
   req: Request,
   res: Response,
@@ -76,5 +86,7 @@ export async function getUserReservations(
   if (typeof userId !== "string" || userId.trim() === "") {
     throw new ValidationError("INVALID_USER_ID", "userId is required");
   }
-  res.status(200).json(await getUserReservationsService(userId));
+  res
+    .status(200)
+    .json(await getUserReservationsService(userId, getAuthenticatedUserId(res)));
 }

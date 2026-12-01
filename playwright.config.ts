@@ -1,5 +1,10 @@
 import { defineConfig, devices } from "@playwright/test";
 
+import { e2eToken } from "./e2e/support/auth.ts";
+
+/** The student the browser app acts as (client default VITE_CAMPUSHUB_USER_ID). */
+const BROWSER_USER_ID = "student-001";
+
 /**
  * Playwright E2E configuration for CampusHub (Lab 9).
  *
@@ -48,9 +53,13 @@ export default defineConfig({
       stderr: "pipe",
     },
     {
+      // The browser app sends this token on every API call (Lab 10 auth).
+      // Vite bakes VITE_* variables in at start-up, so a dev server that was
+      // already running would have no token: always start a fresh one.
       command: "npm run dev --prefix client",
       url: "http://localhost:5173",
-      reuseExistingServer: process.env["CI"] === undefined,
+      env: { VITE_CAMPUSHUB_TOKEN: e2eToken(BROWSER_USER_ID) },
+      reuseExistingServer: false,
       timeout: 120_000,
     },
   ],

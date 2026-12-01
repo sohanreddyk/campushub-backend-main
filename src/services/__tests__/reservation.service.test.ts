@@ -1,10 +1,17 @@
-import type { CreateReservationRequest } from "../../../shared/api.js";
+import type {
+  CreateReservationRequest,
+  Reservation,
+} from "../../../shared/api.js";
 import { ReservationModel } from "../../models/Reservation.model.js";
 import type { IReservation } from "../../models/Reservation.model.js";
 import { ResourceModel } from "../../models/Resource.model.js";
-import { ConflictError, ValidationError } from "../errors.js";
+import { ConflictError, ForbiddenError, ValidationError } from "../errors.js";
 import type { DomainError, ErrorCode } from "../errors.js";
-import { cancelReservation, createReservation } from "../reservation.service.js";
+import {
+  cancelReservation,
+  createReservation,
+  getUserReservations,
+} from "../reservation.service.js";
 
 const USER_ID = "student-001";
 const OTHER_USER_ID = "student-002";
@@ -63,13 +70,21 @@ describe("reservation service", (): void => {
     };
   }
 
+  /** Create a reservation as the user it names (the requester is its owner). */
+  function book(
+    overrides: Partial<CreateReservationRequest> = {},
+  ): Promise<Reservation> {
+    const input = slot(overrides);
+    return createReservation(input, input.userId);
+  }
+
   beforeEach(async (): Promise<void> => {
     resourceId = await seedResource();
   });
 
   describe("creating a reservation", (): void => {
     it("persists the resource, user, times, and PENDING status", async (): Promise<void> => {
-      const created = await createReservation(slot());
+      const created = await book();
 
       const persisted = await findPersisted(created.id);
       expect(persisted.resourceId.toString()).toBe(resourceId);
@@ -82,21 +97,19 @@ describe("reservation service", (): void => {
 
   describe("cancelling a reservation", (): void => {
     it("persists CANCELLED status", async (): Promise<void> => {
-      const created = await createReservation(slot());
+      const created = await book();
 
-      await cancelReservation(created.id);
+      await cancelReservation(created.id, USER_ID);
 
       const persisted = await findPersisted(created.id);
       expect(persisted.status).toBe("CANCELLED");
     });
 
     it("frees the slot for a new booking", async (): Promise<void> => {
-      const created = await createReservation(slot());
-      await cancelReservation(created.id);
+      const created = await book();
+      await cancelReservation(created.id, USER_ID);
 
-      const rebooked = await createReservation(
-        slot({ userId: OTHER_USER_ID }),
-      );
+      const rebooked = await book({ userId: OTHER_USER_ID });
 
       const persisted = await findPersisted(rebooked.id);
       expect(persisted.userId).toBe(OTHER_USER_ID);
@@ -107,12 +120,12 @@ describe("reservation service", (): void => {
 
   describe("overlap boundary", (): void => {
     beforeEach(async (): Promise<void> => {
-      await createReservation(slot());
+      await book();
     });
 
     it("rejects an exact duplicate", async (): Promise<void> => {
       await expectDomainError(
-        createReservation(slot({ userId: OTHER_USER_ID })),
+        book({ userId: OTHER_USER_ID }),
         ConflictError,
         "RESERVATION_CONFLICT",
       );
@@ -121,12 +134,10 @@ describe("reservation service", (): void => {
 
     it("rejects a booking overlapping the end by 1 ms", async (): Promise<void> => {
       await expectDomainError(
-        createReservation(
-          slot({
-            startTime: ONE_MS_BEFORE_SLOT_END,
-            endTime: AFTER_SLOT_END,
-          }),
-        ),
+        book({
+          startTime: ONE_MS_BEFORE_SLOT_END,
+          endTime: AFTER_SLOT_END,
+        }),
         ConflictError,
         "RESERVATION_CONFLICT",
       );
@@ -135,12 +146,10 @@ describe("reservation service", (): void => {
 
     it("rejects a booking overlapping the start by 1 ms", async (): Promise<void> => {
       await expectDomainError(
-        createReservation(
-          slot({
-            startTime: BEFORE_SLOT_START,
-            endTime: ONE_MS_AFTER_SLOT_START,
-          }),
-        ),
+        book({
+          startTime: BEFORE_SLOT_START,
+          endTime: ONE_MS_AFTER_SLOT_START,
+        }),
         ConflictError,
         "RESERVATION_CONFLICT",
       );
@@ -148,9 +157,10 @@ describe("reservation service", (): void => {
     });
 
     it("accepts a booking starting exactly when the previous one ends", async (): Promise<void> => {
-      const adjacent = await createReservation(
-        slot({ startTime: SLOT_END, endTime: AFTER_SLOT_END }),
-      );
+      const adjacent = await book({
+        startTime: SLOT_END,
+        endTime: AFTER_SLOT_END,
+      });
 
       const persisted = await findPersisted(adjacent.id);
       expect(persisted.startTime.toISOString()).toBe(SLOT_END);
@@ -161,9 +171,7 @@ describe("reservation service", (): void => {
   describe("invalid requests", (): void => {
     it("rejects an end time before the start time", async (): Promise<void> => {
       await expectDomainError(
-        createReservation(
-          slot({ startTime: SLOT_END, endTime: SLOT_START }),
-        ),
+        book({ startTime: SLOT_END, endTime: SLOT_START }),
         ValidationError,
         "INVALID_RESERVATION",
       );
@@ -172,9 +180,7 @@ describe("reservation service", (): void => {
 
     it("rejects a zero-length reservation", async (): Promise<void> => {
       await expectDomainError(
-        createReservation(
-          slot({ startTime: SLOT_START, endTime: SLOT_START }),
-        ),
+        book({ startTime: SLOT_START, endTime: SLOT_START }),
         ValidationError,
         "INVALID_RESERVATION",
       );
@@ -183,11 +189,68 @@ describe("reservation service", (): void => {
 
     it("rejects a valid ObjectId for a nonexistent resource", async (): Promise<void> => {
       await expectDomainError(
-        createReservation(slot({ resourceId: NONEXISTENT_RESOURCE_ID })),
+        book({ resourceId: NONEXISTENT_RESOURCE_ID }),
         ValidationError,
         "INVALID_RESERVATION",
       );
       await expect(ReservationModel.countDocuments()).resolves.toBe(0);
+    });
+  });
+
+  // Lab 10: access control. The requester is the authenticated user, passed
+  // in by the controller; the service must never trust the request body.
+  describe("ownership (access control)", (): void => {
+    it("refuses to book on behalf of another user", async (): Promise<void> => {
+      await expectDomainError(
+        createReservation(slot({ userId: OTHER_USER_ID }), USER_ID),
+        ForbiddenError,
+        "FORBIDDEN",
+      );
+      await expect(ReservationModel.countDocuments()).resolves.toBe(0);
+    });
+
+    it("refuses to cancel another user's reservation and leaves it intact", async (): Promise<void> => {
+      const created = await book();
+
+      await expectDomainError(
+        cancelReservation(created.id, OTHER_USER_ID),
+        ForbiddenError,
+        "FORBIDDEN",
+      );
+
+      const persisted = await findPersisted(created.id);
+      expect(persisted.status).toBe("PENDING");
+    });
+
+    it("does not reveal another user's already-cancelled reservation", async (): Promise<void> => {
+      const created = await book();
+      await cancelReservation(created.id, USER_ID);
+
+      await expectDomainError(
+        cancelReservation(created.id, OTHER_USER_ID),
+        ForbiddenError,
+        "FORBIDDEN",
+      );
+    });
+
+    it("refuses to list another user's reservations", async (): Promise<void> => {
+      await book();
+
+      await expectDomainError(
+        getUserReservations(USER_ID, OTHER_USER_ID),
+        ForbiddenError,
+        "FORBIDDEN",
+      );
+    });
+
+    it("lists the requester's own active reservations", async (): Promise<void> => {
+      const created = await book();
+
+      const listed = await getUserReservations(USER_ID, USER_ID);
+
+      expect(listed.map((reservation: Reservation): string => reservation.id)).toEqual([
+        created.id,
+      ]);
     });
   });
 });

@@ -173,3 +173,28 @@ jobs:
             --head "$BRANCH" \
             --title "fix: auto-heal failing tests on $BASE_BRANCH" \
             --body-file "$PR_BODY_PATH"
+
+  # ---------------------------------------------------------------------------
+  # Part 3 - security scan (Lab 10): fail on high or critical dependency advisories
+  # ---------------------------------------------------------------------------
+  # Independent of the jobs above, so it never gates (or triggers) auto-heal.
+  security:
+    name: Dependency security scan
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - name: Check out code
+        uses: actions/checkout@v4
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: npm
+
+      - name: Install dependencies
+        run: npm ci
+
+      # Exits non-zero when any advisory of severity high or above is found.
+      - name: npm audit (high and above)
+        run: npm audit --audit-level=high

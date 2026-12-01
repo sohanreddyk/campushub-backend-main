@@ -1,12 +1,14 @@
 import type { Express } from "express";
 import { Types } from "mongoose";
-import request from "supertest";
+import supertest from "supertest";
 
 import type { Resource } from "../../../shared/api.js";
 import { createApp } from "../../app.js";
 import { ReservationModel } from "../../models/Reservation.model.js";
 import type { IReservation } from "../../models/Reservation.model.js";
 import { ResourceModel } from "../../models/Resource.model.js";
+import { signToken } from "../../services/auth.service.js";
+import { TEST_JWT_SECRET, bearerFor } from "../../test/auth.js";
 
 const RESERVATIONS_PATH = "/api/v1/reservations";
 const RESOURCES_PATH = "/api/v1/resources";
@@ -15,6 +17,19 @@ const UNKNOWN_OBJECT_ID = "507f1f77bcf86cd799439011";
 const USER_ID = "student-001";
 const SLOT_START = "2030-01-15T10:00:00.000Z";
 const SLOT_END = "2030-01-15T11:00:00.000Z";
+const OTHER_USER_ID = "student-002";
+
+/**
+ * supertest client whose requests carry a bearer token for `userId` (default
+ * USER_ID), since every reservation route requires one. Use `supertest(app)`
+ * directly to send a request with no credentials.
+ */
+function request(
+  app: Express,
+  userId: string = USER_ID,
+): ReturnType<typeof supertest.agent> {
+  return supertest.agent(app).set("Authorization", bearerFor(userId));
+}
 
 async function seedResource(
   overrides: Partial<Omit<Resource, "id">> = {},
@@ -46,6 +61,236 @@ async function seedReservation(
 
 describe("reservation routes", (): void => {
   const app: Express = createApp();
+
+  // Lab 10 — OWASP A07: every reservation route requires a valid bearer token.
+  describe("authentication", (): void => {
+    const NOT_AUTHENTICATED = {
+      code: "UNAUTHORIZED",
+      message: "A valid bearer token is required",
+    };
+
+    it("rejects POST /reservations without a token", async (): Promise<void> => {
+      const resourceId = await seedResource();
+
+      const response = await supertest(app).post(RESERVATIONS_PATH).send({
+        resourceId,
+        userId: USER_ID,
+        startTime: SLOT_START,
+        endTime: SLOT_END,
+      });
+
+      expect(response.status).toBe(401);
+      expect(response.body).toEqual(NOT_AUTHENTICATED);
+      expect(response.headers["www-authenticate"]).toBe("Bearer");
+      await expect(ReservationModel.countDocuments()).resolves.toBe(0);
+    });
+
+    it("rejects PATCH /reservations/:id/cancel without a token", async (): Promise<void> => {
+      const id = await seedReservation(await seedResource());
+
+      const response = await supertest(app).patch(
+        `${RESERVATIONS_PATH}/${id}/cancel`,
+      );
+
+      const persisted = await ReservationModel.findById(id).orFail().exec();
+      expect(response.status).toBe(401);
+      expect(response.body).toEqual(NOT_AUTHENTICATED);
+      expect(persisted.status).toBe("PENDING");
+    });
+
+    it("rejects GET /reservations/user/:userId without a token", async (): Promise<void> => {
+      await seedReservation(await seedResource());
+
+      const response = await supertest(app).get(
+        `${RESERVATIONS_PATH}/user/${USER_ID}`,
+      );
+
+      expect(response.status).toBe(401);
+      expect(response.body).toEqual(NOT_AUTHENTICATED);
+    });
+
+    it.each<[string, string]>([
+      ["a malformed token", "Bearer not-a-jwt"],
+      ["a non-bearer scheme", "Basic dXNlcjpwYXNz"],
+      [
+        "a token signed with another secret",
+        `Bearer ${signToken(USER_ID, "x".repeat(40), 60)}`,
+      ],
+      [
+        "an expired token",
+        `Bearer ${signToken(USER_ID, TEST_JWT_SECRET, 60, Math.floor(Date.now() / 1000) - 3600)}`,
+      ],
+    ])(
+      "rejects %s",
+      async (_label: string, authorization: string): Promise<void> => {
+        const response = await supertest(app)
+          .get(`${RESERVATIONS_PATH}/user/${USER_ID}`)
+          .set("Authorization", authorization);
+
+        expect(response.status).toBe(401);
+        expect(response.body).toEqual(NOT_AUTHENTICATED);
+      },
+    );
+
+    it("keeps the resource catalogue public", async (): Promise<void> => {
+      await seedResource();
+
+      const response = await supertest(app).get(RESOURCES_PATH);
+
+      expect(response.status).toBe(200);
+      expect(response.body).toHaveLength(1);
+    });
+
+    it("does not advertise the framework", async (): Promise<void> => {
+      const response = await supertest(app).get(RESOURCES_PATH);
+
+      expect(response.headers["x-powered-by"]).toBeUndefined();
+    });
+  });
+
+  // Lab 10 — OWASP A01: users can act only on their own reservations (IDOR).
+  describe("access control", (): void => {
+    it("forbids booking on behalf of another user", async (): Promise<void> => {
+      const resourceId = await seedResource();
+
+      const response = await request(app).post(RESERVATIONS_PATH).send({
+        resourceId,
+        userId: OTHER_USER_ID,
+        startTime: SLOT_START,
+        endTime: SLOT_END,
+      });
+
+      expect(response.status).toBe(403);
+      expect(response.body).toEqual({
+        code: "FORBIDDEN",
+        message: "userId must match the authenticated user",
+      });
+      await expect(ReservationModel.countDocuments()).resolves.toBe(0);
+    });
+
+    it("forbids cancelling another user's reservation and leaves it intact", async (): Promise<void> => {
+      const id = await seedReservation(await seedResource());
+
+      const response = await request(app, OTHER_USER_ID).patch(
+        `${RESERVATIONS_PATH}/${id}/cancel`,
+      );
+
+      const persisted = await ReservationModel.findById(id).orFail().exec();
+      expect(response.status).toBe(403);
+      expect(response.body).toEqual({
+        code: "FORBIDDEN",
+        message: "You can only cancel your own reservations",
+      });
+      expect(persisted.status).toBe("PENDING");
+    });
+
+    it("does not reveal whether another user's reservation is cancelled", async (): Promise<void> => {
+      const id = await seedReservation(await seedResource(), {
+        status: "CANCELLED",
+      });
+
+      const response = await request(app, OTHER_USER_ID).patch(
+        `${RESERVATIONS_PATH}/${id}/cancel`,
+      );
+
+      expect(response.status).toBe(403);
+    });
+
+    it("lets the owner cancel their own reservation", async (): Promise<void> => {
+      const id = await seedReservation(await seedResource());
+
+      const response = await request(app, USER_ID).patch(
+        `${RESERVATIONS_PATH}/${id}/cancel`,
+      );
+
+      expect(response.status).toBe(200);
+      expect(response.body).toMatchObject({ id, status: "CANCELLED" });
+    });
+
+    it("forbids listing another user's reservations", async (): Promise<void> => {
+      await seedReservation(await seedResource());
+
+      const response = await request(app, OTHER_USER_ID).get(
+        `${RESERVATIONS_PATH}/user/${USER_ID}`,
+      );
+
+      expect(response.status).toBe(403);
+      expect(response.body).toEqual({
+        code: "FORBIDDEN",
+        message: "You can only view your own reservations",
+      });
+    });
+  });
+
+  // Lab 10 — OWASP A03: operator-like keys never reach a Mongoose query.
+  describe("input sanitization", (): void => {
+    const DISALLOWED_BODY = {
+      code: "INVALID_BODY",
+      message: "Request body contains a disallowed key",
+    };
+
+    it("rejects a query operator smuggled into a body field", async (): Promise<void> => {
+      const resourceId = await seedResource();
+
+      const response = await request(app).post(RESERVATIONS_PATH).send({
+        resourceId,
+        userId: { $ne: "" },
+        startTime: SLOT_START,
+        endTime: SLOT_END,
+      });
+
+      expect(response.status).toBe(400);
+      expect(response.body).toEqual(DISALLOWED_BODY);
+      await expect(ReservationModel.countDocuments()).resolves.toBe(0);
+    });
+
+    it("rejects operator and dotted keys nested anywhere in the body", async (): Promise<void> => {
+      const resourceId = await seedResource();
+
+      const response = await request(app)
+        .post(RESERVATIONS_PATH)
+        .send({
+          resourceId,
+          userId: USER_ID,
+          startTime: SLOT_START,
+          endTime: SLOT_END,
+          extra: [{ "a.b": 1 }],
+        });
+
+      expect(response.status).toBe(400);
+      expect(response.body).toEqual(DISALLOWED_BODY);
+      await expect(ReservationModel.countDocuments()).resolves.toBe(0);
+    });
+
+    it.each<[string, string]>([
+      ["a top-level operator", "$where=1"],
+      ["a bracketed operator", "type[$ne]=ROOM"],
+      ["a dotted key", "a.b=1"],
+    ])(
+      "rejects %s in the query string",
+      async (_label: string, query: string): Promise<void> => {
+        const response = await request(app).get(`${RESOURCES_PATH}?${query}`);
+
+        expect(response.status).toBe(400);
+        expect(response.body).toEqual({
+          code: "INVALID_QUERY",
+          message: "Query string contains a disallowed key",
+        });
+      },
+    );
+
+    it("inspects keys only: a `$` inside a value falls through to normal validation", async (): Promise<void> => {
+      const response = await request(app)
+        .get(RESOURCES_PATH)
+        .query({ type: "$ROOM" });
+
+      expect(response.status).toBe(400);
+      expect(response.body).toEqual({
+        code: "INVALID_TYPE",
+        message: "type must be one of ROOM, EQUIPMENT, LAB",
+      });
+    });
+  });
 
   describe("POST /api/v1/reservations", (): void => {
     let resourceId: string;
@@ -87,12 +332,14 @@ describe("reservation routes", (): void => {
         endTime: SLOT_END,
       });
 
-      const second = await request(app).post(RESERVATIONS_PATH).send({
-        resourceId,
-        userId: "student-002",
-        startTime: "2030-01-15T10:30:00.000Z",
-        endTime: "2030-01-15T11:30:00.000Z",
-      });
+      const second = await request(app, OTHER_USER_ID)
+        .post(RESERVATIONS_PATH)
+        .send({
+          resourceId,
+          userId: OTHER_USER_ID,
+          startTime: "2030-01-15T10:30:00.000Z",
+          endTime: "2030-01-15T11:30:00.000Z",
+        });
 
       expect(first.status).toBe(201);
       expect(second.status).toBe(409);

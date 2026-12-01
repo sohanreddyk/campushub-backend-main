@@ -5,7 +5,7 @@
  * promises from async controllers, to this middleware. It is the only place
  * that turns errors into HTTP responses:
  *   - malformed or unreadable JSON bodies   -> 400 INVALID_BODY
- *   - DomainError (services/errors.ts)      -> 400/404/409 with its code
+ *   - DomainError (services/errors.ts)      -> 400/401/403/404/409 with its code
  *   - anything else                         -> logged, generic 500
  * Responses use the OpenAPI ErrorResponse shape and never expose internals.
  */
@@ -15,7 +15,9 @@ import type { ErrorResponse } from "../../shared/api.js";
 import {
   ConflictError,
   DomainError,
+  ForbiddenError,
   NotFoundError,
+  UnauthorizedError,
   ValidationError,
 } from "../services/errors.js";
 
@@ -48,6 +50,12 @@ function statusFor(err: DomainError): number | undefined {
   if (err instanceof ConflictError) {
     return 409;
   }
+  if (err instanceof UnauthorizedError) {
+    return 401;
+  }
+  if (err instanceof ForbiddenError) {
+    return 403;
+  }
   return undefined;
 }
 
@@ -76,6 +84,10 @@ export function errorHandler(
   if (err instanceof DomainError) {
     const status = statusFor(err);
     if (status !== undefined) {
+      if (err instanceof UnauthorizedError) {
+        // RFC 9110: a 401 must tell the client which scheme to use.
+        res.set("WWW-Authenticate", "Bearer");
+      }
       const body: ErrorResponse = { code: err.code, message: err.message };
       res.status(status).json(body);
       return;

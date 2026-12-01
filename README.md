@@ -25,10 +25,11 @@ The client issues requests to the relative path `/api/v1/...`. During developmen
 
 ### 1.3 Scope and Assumptions
 
-The system does not implement authentication. The interface creates and lists reservations on behalf of a default demonstration user, `student-001`. A different user may be simulated by creating the git-ignored file `client/.env.local` containing the following line, and then restarting `npm run dev`:
+Since Lab 10 the backend authenticates reservation requests with a bearer token (Section 2.5). The client sends the token configured in `VITE_CAMPUSHUB_TOKEN`; without one, its reservation calls are rejected with 401. The interface creates and lists reservations on behalf of a default demonstration user, `student-001`. A different user may be simulated by creating the git-ignored file `client/.env.local` containing the following line, and then restarting `npm run dev`:
 
 ```
 VITE_CAMPUSHUB_USER_ID=u1
+VITE_CAMPUSHUB_TOKEN=<a token whose subject is u1; see Section 2.5>
 ```
 
 ## 2. Experimental Environment
@@ -68,6 +69,7 @@ Two terminals are required.
 # Terminal 1: database and backend (repository root)
 docker start campushub-mongo
 $env:MONGODB_URI = "mongodb://localhost:27017/campushub"
+$env:JWT_SECRET = "<at least 32 random characters>"
 npm run build; if ($?) { npm start }      # http://localhost:3000/api/v1
 ```
 
@@ -77,7 +79,16 @@ cd client
 npm run dev                                # open http://localhost:5173
 ```
 
-The environment variable `MONGODB_URI` is mandatory. If it is not set in the terminal that launches the backend, the process terminates with a `MissingEnvError`.
+The environment variables `MONGODB_URI` and `JWT_SECRET` (at least 32 characters) are mandatory. If either is missing in the terminal that launches the backend, the process terminates at startup.
+
+### 2.5 Authentication
+
+`POST /reservations`, `GET /reservations/user/:userId`, and `PATCH /reservations/:id/cancel` require `Authorization: Bearer <jwt>`: an HS256 token whose `sub` is the user id and whose `exp` has not passed. A user can create, list, and cancel only their own reservations (401 without a valid token, 403 for another user's data). `GET /resources` stays public. With the backend built, a development token can be minted with the same secret:
+
+```powershell
+node -e "import('./dist/services/auth.service.js').then(m => console.log(m.signToken('student-001', process.env.JWT_SECRET, 3600)))"
+curl.exe -H "Authorization: Bearer <token>" http://localhost:3000/api/v1/reservations/user/student-001
+```
 
 ## 3. API Specification
 
@@ -89,6 +100,8 @@ The base URL is `http://localhost:3000/api/v1`. The complete contract is given i
 | POST   | `/reservations`              | Create a reservation; responds with 409 on a time conflict           |
 | GET    | `/reservations/user/:userId` | Retrieve a user's non-cancelled reservations                         |
 | PATCH  | `/reservations/:id/cancel`   | Cancel a reservation (idempotent)                                    |
+
+Every `/reservations` route requires a bearer token and enforces ownership (Section 2.5); `/resources` is public. The threat model and remediation record is in [`docs/security-audit.md`](docs/security-audit.md).
 
 ## 4. Verification
 
@@ -132,6 +145,6 @@ The Lab 5 results, distinguishing automated from manual checks, are recorded in 
 
 ## 5. Limitations
 
-- Authentication is not implemented; all requests are attributed to a demonstration user.
+- Authentication is a bearer token verified on the backend, but there is no login endpoint or user store: tokens are minted out of band (Section 2.5), and the client reads its token from `VITE_CAMPUSHUB_TOKEN`, which Vite compiles into the page (development use only).
 - No seed script is provided, so resources must be inserted manually (Section 2.3).
-- Backend linting is not yet configured (no root `eslint.config.*`), so `npm run lint` is available only in `client/`.
+- Backend linting is available as `npm run lint` at the root (including `eslint-plugin-security`) and in `client/`.

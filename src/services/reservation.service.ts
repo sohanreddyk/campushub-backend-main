@@ -19,7 +19,12 @@ import {
   type IReservation,
 } from "../models/Reservation.model.js";
 import { ResourceModel, type IResource } from "../models/Resource.model.js";
-import { ConflictError, NotFoundError, ValidationError } from "./errors.js";
+import {
+  ConflictError,
+  ForbiddenError,
+  NotFoundError,
+  ValidationError,
+} from "./errors.js";
 
 /** A lean Reservation document as returned by Mongoose queries. */
 type LeanReservation = IReservation & { _id: Types.ObjectId };
@@ -74,12 +79,15 @@ function toReservation(doc: LeanReservation): Reservation {
 
 /**
  * Validate and persist a new reservation.
+ * @param requesterId - The authenticated user; must equal `input.userId`.
  * @throws ValidationError when fields are missing/malformed or the resource
  *   does not exist or is unavailable.
+ * @throws ForbiddenError when `input.userId` is not the requester.
  * @throws ConflictError when the resource is already reserved for the range.
  */
 export async function createReservation(
   input: CreateReservationRequest,
+  requesterId: string,
 ): Promise<Reservation> {
   const { resourceId, userId, startTime, endTime, status } = input;
 
@@ -94,6 +102,13 @@ export async function createReservation(
   }
   if (typeof userId !== "string" || userId.trim() === "") {
     throw new ValidationError("INVALID_RESERVATION", "userId is required");
+  }
+  // Identity comes from the token, not the body: nobody books as someone else.
+  if (userId !== requesterId) {
+    throw new ForbiddenError(
+      "FORBIDDEN",
+      "userId must match the authenticated user",
+    );
   }
 
   const start = parseInstant(startTime, "startTime");
@@ -151,10 +166,15 @@ export async function createReservation(
 /**
  * Cancel a reservation. Idempotent: an already-cancelled reservation is
  * returned unchanged.
+ * @param requesterId - The authenticated user; must own the reservation.
  * @throws ValidationError when id is not a valid ObjectId.
  * @throws NotFoundError when no reservation has the given id.
+ * @throws ForbiddenError when the reservation belongs to another user.
  */
-export async function cancelReservation(id: string): Promise<Reservation> {
+export async function cancelReservation(
+  id: string,
+  requesterId: string,
+): Promise<Reservation> {
   if (typeof id !== "string" || !OBJECT_ID_PATTERN.test(id)) {
     throw new ValidationError(
       "INVALID_RESERVATION_ID",
@@ -163,10 +183,15 @@ export async function cancelReservation(id: string): Promise<Reservation> {
   }
   const reservationId = new Types.ObjectId(id);
 
-  // Atomic transition: only a PENDING/CONFIRMED reservation is updated, and
-  // only its status field is written.
+  // Atomic transition: only the requester's own PENDING/CONFIRMED reservation
+  // is updated, and only its status field is written. Matching the owner in
+  // the filter itself leaves no window between the ownership check and write.
   const cancelled = await ReservationModel.findOneAndUpdate(
-    { _id: reservationId, status: { $in: BLOCKING_STATUSES } },
+    {
+      _id: reservationId,
+      userId: requesterId,
+      status: { $in: BLOCKING_STATUSES },
+    },
     { $set: { status: "CANCELLED" } },
     { returnDocument: "after" },
   )
@@ -176,7 +201,7 @@ export async function cancelReservation(id: string): Promise<Reservation> {
     return toReservation(cancelled);
   }
 
-  // Nothing transitioned: either already cancelled or nonexistent.
+  // Nothing transitioned: nonexistent, someone else's, or already cancelled.
   const existing = await ReservationModel.findById(reservationId)
     .lean<LeanReservation>()
     .exec();
@@ -186,18 +211,35 @@ export async function cancelReservation(id: string): Promise<Reservation> {
       `Reservation ${id} not found`,
     );
   }
+  // Checked before the already-cancelled shortcut so another user's reservation
+  // never reveals its state.
+  if (existing.userId !== requesterId) {
+    throw new ForbiddenError(
+      "FORBIDDEN",
+      "You can only cancel your own reservations",
+    );
+  }
   return toReservation(existing);
 }
 
 /**
  * Return a user's active (non-cancelled) reservations.
+ * @param requesterId - The authenticated user; must equal `userId`.
  * @throws ValidationError when userId is missing.
+ * @throws ForbiddenError when `userId` is not the requester.
  */
 export async function getUserReservations(
   userId: string,
+  requesterId: string,
 ): Promise<Reservation[]> {
   if (typeof userId !== "string" || userId.trim() === "") {
     throw new ValidationError("INVALID_USER_ID", "userId is required");
+  }
+  if (userId !== requesterId) {
+    throw new ForbiddenError(
+      "FORBIDDEN",
+      "You can only view your own reservations",
+    );
   }
   const docs = await ReservationModel.find({
     userId,

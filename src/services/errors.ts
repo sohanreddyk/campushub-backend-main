@@ -16,6 +16,9 @@ export type ErrorCode =
   | "INVALID_RESERVATION"
   | "INVALID_RESERVATION_ID"
   | "INVALID_USER_ID"
+  | "INVALID_QUERY"
+  | "UNAUTHORIZED"
+  | "FORBIDDEN"
   | "RESERVATION_NOT_FOUND"
   | "RESERVATION_CONFLICT";
 
@@ -50,5 +53,21 @@ export class ConflictError extends DomainError {
   public constructor(code: ErrorCode, message: string) {
     super(code, message);
     this.name = "ConflictError";
+  }
+}
+
+/** The request has no valid credentials, e.g. a missing or forged token (401). */
+export class UnauthorizedError extends DomainError {
+  public constructor(code: ErrorCode, message: string) {
+    super(code, message);
+    this.name = "UnauthorizedError";
+  }
+}
+
+/** The caller is authenticated but may not act on this entity (403). */
+export class ForbiddenError extends DomainError {
+  public constructor(code: ErrorCode, message: string) {
+    super(code, message);
+    this.name = "ForbiddenError";
   }
 }

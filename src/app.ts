@@ -10,14 +10,23 @@ import express from "express";
 import type { Request, Response, Express } from "express";
 
 import { errorHandler } from "./middleware/errorHandler.js";
+import { sanitizeRequest } from "./middleware/sanitize.js";
 import { apiRouter } from "./routes/index.js";
 
 const API_PREFIX = "/api/v1" as const;
 
+/** Largest accepted JSON request body (the API's payloads are tiny). */
+const JSON_BODY_LIMIT = "16kb" as const;
+
 export function createApp(): Express {
   const app: Express = express();
 
-  app.use(express.json());
+  // Don't advertise the framework, and cap the body size.
+  app.disable("x-powered-by");
+  app.use(express.json({ limit: JSON_BODY_LIMIT }));
+
+  // Reject NoSQL-operator and prototype-pollution keys before any route runs.
+  app.use(sanitizeRequest);
 
   app.use(API_PREFIX, apiRouter);
 

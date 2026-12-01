@@ -16,6 +16,7 @@ import type {
   Resource,
   ResourceType,
 } from "../../../shared/api.d.ts";
+import { CURRENT_USER_TOKEN } from "../config/currentUser.ts";
 
 const API_BASE_URL = "/api/v1";
 
@@ -133,6 +134,9 @@ async function request<T>(
 ): Promise<T> {
   const headers = new Headers(init.headers);
   headers.set("Accept", "application/json");
+  if (CURRENT_USER_TOKEN !== undefined) {
+    headers.set("Authorization", `Bearer ${CURRENT_USER_TOKEN}`);
+  }
 
   let response: Response;
   try {

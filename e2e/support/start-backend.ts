@@ -20,6 +20,12 @@ import mongoose from "mongoose";
 
 import { createApp } from "../../dist/app.js";
 import { connectDatabase } from "../../dist/config/database.js";
+import { E2E_JWT_SECRET } from "./auth.ts";
+
+// The API reads JWT_SECRET on every authenticated request. Force the E2E value
+// (even if the shell exports another) so it matches the tokens the specs and
+// the browser app send.
+process.env["JWT_SECRET"] = E2E_JWT_SECRET;
 
 const API_PORT = 3000;
 const CONTROL_PORT = 3100;

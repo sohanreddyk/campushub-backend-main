@@ -6,6 +6,9 @@
     "module": "nodenext",
     "target": "esnext",
     "noEmit": true,
+    // Local imports name their real .ts file: Node (type stripping) and
+    // Playwright both require the extension.
+    "allowImportingTsExtensions": true,
     "types": ["node"],
 
     "strict": true,

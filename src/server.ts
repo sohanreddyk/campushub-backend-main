@@ -7,7 +7,7 @@
  */
 import { createApp } from "./app.js";
 import { connectDatabase } from "./config/database.js";
-import { getMongoUri } from "./config/env.js";
+import { getJwtSecret, getMongoUri } from "./config/env.js";
 
 const DEFAULT_PORT = 3000 as const;
 
@@ -22,6 +22,9 @@ function resolvePort(): number {
 
 /** Connect to MongoDB, then start serving HTTP requests. */
 async function start(): Promise<void> {
+  // Fail fast: a missing or short JWT_SECRET must stop startup, not surface
+  // as a 500 on the first authenticated request.
+  getJwtSecret();
   await connectDatabase(getMongoUri());
 
   const app = createApp();

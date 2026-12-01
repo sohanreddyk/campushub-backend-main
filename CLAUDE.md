@@ -1,6 +1,6 @@
 # CLAUDE.md
 
-CampusHub (CS 5500): Express 5 + Mongoose 9 backend in `src/`, React 19 + Vite client in `client/`, shared API types in `shared/`. API contract: `docs/openapi.yaml`. Setup, run, and manual checks: `README.md`. Backend tests: Jest + Supertest on an in-memory MongoDB (`docs/lab7-testing.md`). Current lab: Lab 7 (backend testing and coverage).
+CampusHub (CS 5500): Express 5 + Mongoose 9 backend in `src/`, React 19 + Vite client in `client/`, shared API types in `shared/`. API contract: `docs/openapi.yaml`. Setup, run, and manual checks: `README.md`. Backend tests: Jest + Supertest on an in-memory MongoDB (`docs/lab7-testing.md`). Current lab: Lab 10 (security auditing and remediation; record in `docs/security-audit.md`).
 
 These rules are course requirements. Do not weaken or trade them away; if a request conflicts, say so and propose a compliant alternative.
 
@@ -52,13 +52,21 @@ These rules are course requirements. Do not weaken or trade them away; if a requ
 - Response bodies are read as `unknown` and narrowed with type guards.
 - CSS Modules co-located with components; `client/src/index.css` holds only resets and design tokens; inline styles only for dynamic values; no CSS-in-JS.
 - Use the relative base `/api/v1` (Vite proxies `/api` to `http://localhost:3000`). No hard-coded origins; no backend CORS.
-- No auth: send `CURRENT_USER_ID` (`client/src/config/currentUser.ts`, from `VITE_CAMPUSHUB_USER_ID`, default `student-001`) as `userId`. Omit `status` on create so the backend default (`PENDING`) applies.
+- No login: send `CURRENT_USER_ID` (`client/src/config/currentUser.ts`, from `VITE_CAMPUSHUB_USER_ID`, default `student-001`) as `userId`, and `CURRENT_USER_TOKEN` (from `VITE_CAMPUSHUB_TOKEN`) as the bearer token inside `campushubApi.ts` (§6). Omit `status` on create so the backend default (`PENDING`) applies.
 - Client relative imports include the source extension (`./App.tsx`).
+
+## 6. Security
+
+- Every `/reservations` route runs behind `requireAuth` (`src/middleware/auth.ts`): `Authorization: Bearer <HS256 JWT>`, verified in `src/services/auth.service.ts` with `JWT_SECRET` (required, at least 32 characters; startup fails without it). `/resources` and `/health` are public.
+- The caller's identity is the token's `sub`, read with `getAuthenticatedUserId(res)`. Never take it from the body, URL, or headers other than the verified token.
+- Ownership is enforced in the service, with the requester id passed in (create: body `userId` must match; list: `:userId` must match; cancel: the owner is part of the atomic update filter). A non-owner gets 403 `FORBIDDEN`; a missing or bad token gets 401 `UNAUTHORIZED`. Any new route that reads or writes user-owned data needs the same.
+- `src/middleware/sanitize.ts` rejects (400) body or query keys containing `$` or `.` and `__proto__`. It rejects rather than strips because Express 5 re-parses `req.query` on every access.
+- No new dependency for these (§1): JWT uses `node:crypto`. Rate limiting and `helmet` are known gaps that need approval; see `docs/security-audit.md`.
 
 ## Commands
 
-- Root (backend): `npm run typecheck` (backend + `tsc -p shared`), `npm run build` (`tsc`, `src/` → `dist/`), `npm start` (runs `dist/server.js`; needs `MONGODB_URI`), `npm run dev` (`tsc --watch`), `npm test` (Jest; no `MONGODB_URI` needed), `npx jest --coverage`, `npx tsc -p tsconfig.test.json` (type-checks tests), `npm run format`.
-- Backend lint is not configured: there is no root `eslint.config.*`, so `npm run lint` at the root does not work yet. `ts-node` is authorized but not installed.
+- Root (backend): `npm run typecheck` (backend + `tsc -p shared`), `npm run build` (`tsc`, `src/` → `dist/`), `npm start` (runs `dist/server.js`; needs `MONGODB_URI` and `JWT_SECRET`), `npm run dev` (`tsc --watch`), `npm test` (Jest; no `MONGODB_URI` needed), `npx jest --coverage`, `npx tsc -p tsconfig.test.json` (type-checks tests), `npm run format`.
+- Backend lint: `npm run lint` at the root (typescript-eslint plus `eslint-plugin-security`). `ts-node` is authorized but not installed.
 - `client/`: `npm run typecheck`, `npm run lint`, `npm run build`, `npm run dev` (http://localhost:5173; needs the backend on 3000).
 
 ## Git

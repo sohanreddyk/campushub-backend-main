@@ -12,6 +12,15 @@ servers:
 security: []
 
 components:
+  securitySchemes:
+    bearerAuth:
+      type: http
+      scheme: bearer
+      bearerFormat: JWT
+      description: >-
+        HS256 JSON Web Token whose `sub` claim is the caller's user id and
+        whose `exp` claim has not passed. Sent as `Authorization: Bearer <jwt>`.
+        A user can only act on their own reservations.
   schemas:
     Resource:
       type: object
@@ -139,7 +148,9 @@ paths:
                   $ref: '#/components/schemas/Resource'
 
         '400':
-          description: Invalid resource type or isAvailable filter
+          description: >-
+            Invalid resource type or isAvailable filter, or a query-string key
+            containing `$` or `.` (code INVALID_QUERY)
           content:
             application/json:
               schema:
@@ -155,6 +166,8 @@ paths:
     post:
       operationId: createReservation
       summary: Create a reservation
+      security:
+        - bearerAuth: []
       requestBody:
         required: true
         content:
@@ -179,6 +192,20 @@ paths:
               schema:
                 $ref: '#/components/schemas/ErrorResponse'
 
+        '401':
+          description: Missing, malformed, expired, or forged bearer token
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+
+        '403':
+          description: userId in the body is not the authenticated user
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+
         '409':
           description: Resource already reserved for requested time
           content:
@@ -196,6 +223,8 @@ paths:
     patch:
       operationId: cancelReservation
       summary: Cancel a reservation
+      security:
+        - bearerAuth: []
       description: Idempotent; cancelling an already-cancelled reservation returns its current state.
       parameters:
         - name: id
@@ -219,6 +248,20 @@ paths:
               schema:
                 $ref: '#/components/schemas/ErrorResponse'
 
+        '401':
+          description: Missing, malformed, expired, or forged bearer token
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+
+        '403':
+          description: The reservation belongs to another user
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+
         '404':
           description: Reservation not found
           content:
@@ -236,6 +279,8 @@ paths:
     get:
       operationId: getUserReservations
       summary: Get active reservations for a user
+      security:
+        - bearerAuth: []
       parameters:
         - name: userId
           in: path
@@ -255,6 +300,20 @@ paths:
 
         '400':
           description: Invalid user ID
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+
+        '401':
+          description: Missing, malformed, expired, or forged bearer token
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+
+        '403':
+          description: userId is not the authenticated user
           content:
             application/json:
               schema:

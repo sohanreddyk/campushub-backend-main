@@ -10,6 +10,8 @@ import * as os from "node:os";
 import { MongoMemoryServer } from "mongodb-memory-server";
 import mongoose from "mongoose";
 
+import { TEST_JWT_SECRET } from "./auth.js";
+
 /** Generous because the first run downloads the MongoDB binary. */
 const STARTUP_TIMEOUT_MS = 300_000;
 
@@ -18,6 +20,8 @@ let mongoServer: MongoMemoryServer | undefined;
 beforeAll(async (): Promise<void> => {
   // Makes any accidental getMongoUri() call fail instead of using a dev URI.
   delete process.env["MONGODB_URI"];
+  // Lets requireAuth verify the tokens minted by src/test/auth.ts.
+  process.env["JWT_SECRET"] = TEST_JWT_SECRET;
 
   mongoServer = await MongoMemoryServer.create();
   // NODE-7832: the driver sends empty client metadata under Jest's VM sandbox

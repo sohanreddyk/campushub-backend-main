@@ -1,4 +1,5 @@
 import { defineConfig, globalIgnores } from "eslint/config";
+import security from "eslint-plugin-security";
 import tseslint from "typescript-eslint";
 
 export default defineConfig([
@@ -13,5 +14,13 @@ export default defineConfig([
       "@typescript-eslint/no-explicit-any": "error",
       "@typescript-eslint/ban-ts-comment": "error",
     },
+  },
+  {
+    // Lab 10: static security rules (eval, unsafe regex, child_process, fs
+    // paths, timing-unsafe comparison, ...) on application code. Tests are
+    // excluded: they build fixtures and forged tokens on purpose.
+    files: ["src/**/*.ts"],
+    ignores: ["src/**/__tests__/**", "src/test/**"],
+    extends: [security.configs.recommended],
   },
 ]);
